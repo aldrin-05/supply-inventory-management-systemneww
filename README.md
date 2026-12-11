@@ -39,14 +39,32 @@ Fresh installations have no accounts. To create one, double-click **Manage Accou
 
 | Role | Records visible | Permitted changes |
 | --- | --- | --- |
-| Requester | Inventory and own department’s requests and related history | Submit for the assigned department |
+| Requester | Inventory and only the requests submitted from their own account (not other accounts, even in the same department) | Submit for the assigned department |
 | Supervisor | All departments, stock, reports and audit | Approve or reject pending requests |
-| Supply staff | All departments, stock, reports and audit | Receive, adjust, change thresholds and release approved requests |
+| Supply staff | All departments, stock, reports and audit | Stock in, stock out, adjust, change thresholds and release approved requests (release deducts stock automatically) |
 | Management | All departments, stock, reports and audit | None |
 
 PostgreSQL stores password hashes and session digests in separate tables. Sessions expire after eight hours. Five failed sign-ins lock an account for five minutes. Sign out when finished and close other tabs on shared computers. New transactions include the signed-in username. Older records retain their original attribution.
 
 Keep this app on loopback. Account administration relies on Windows file permissions. Anyone with access to the database credentials can administer accounts. The HTTP session cookie is for local use only. Online deployment requires HTTPS, secure cookies and updated origin and host settings. There are no automatic backups. Use synthetic data only. Browser records are never imported or overwritten. The hosted demo and standalone file use separate browser storage.
+
+### Changing accounts
+
+An account cannot be switched while signed in. Sign out first, then sign in with the other account. The server ignores a second sign-in that arrives while a session is active. The standalone demo shows a sign-in screen with simulated accounts (`requester`, `requester2`, `supervisor`, `supply-staff`, `management`) and has no role dropdown.
+
+### Stock in, stock out and release
+
+- **Stock in** records received supplies (delivery reference required).
+- **Stock out** removes supplies that leave the office without a request (damage, expiry, internal use). A reason is required and the balance cannot go below zero.
+- **Release** of an approved request deducts every line from the balance automatically, all or nothing. Approval alone never changes stock.
+
+### Reports
+
+The Reports page explains each column in plain words: forecast for next week, weeks of stock left, suggested order, what to do, and how SES MAE and Naive MAE compare (lower is better; if SES MAE is lower the forecast beats the "same as last week" guess). Only released requests count as demand.
+
+### Proof of concept (POC-01 to POC-07)
+
+The **POC checks** page runs the seven scenarios from section 15.4 of the design document on a throw-away copy of the records. `python server/poc.py` runs the same scenarios, plus stock in/out and sign-out-before-switching, against PostgreSQL with real sessions and concurrency.
 
 ## Standalone browser demo
 

@@ -349,6 +349,50 @@ section select {
     grid-template-columns: repeat(3, 1fr);
   }
 }
+
+#gate {
+  display: none;
+}
+body.locked > :not(#gate) {
+  display: none;
+}
+body.locked #gate {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  background: #14243d;
+}
+.gateBox {
+  width: min(440px, 92vw);
+  padding: 32px;
+  background: white;
+  border-radius: 16px;
+}
+.gateBox > b {
+  color: #285fd7;
+  font-size: 18px;
+}
+.acct {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin: 8px 0;
+}
+.acct b {
+  display: block;
+}
+.legend {
+  padding: 16px 20px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #46546b;
+  border-bottom: 1px solid #edf0f5;
+  white-space: normal;
+}
+.legend ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
 </style>
   </head>
   <body>
@@ -366,18 +410,11 @@ section select {
     <main>
       <section>
         <div id="crumb"></div>
-        <div class="row">
-          Demo role
-          <select id="role" aria-label="Demo role" onchange="go(0)">
-            <option>Supply staff</option>
-            <option>Requester</option>
-            <option>Supervisor</option>
-            <option>Management</option>
-          </select>
-        </div>
+        <div class="row" id="account"></div>
       </section>
       <summary id="screenArea"></summary>
     </main>
+    <div id="gate"></div>
     <dialog id="modal"><form id="f"></form></dialog>
     <script>
 /* jsQR 1.4.0 by Cosmo Wolfe and contributors
@@ -10854,6 +10891,7 @@ const names = [
     "Stock movements",
     "Reports",
     "Audit trail",
+    "POC checks",
   ],
   paths = [
     "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -10873,7 +10911,7 @@ function icon(i) {
   );
 }
 brand.innerHTML = "<i class=primary>" + icon(2) + "</i> SupplyDesk";
-const key = "supplydesk1",
+const key = "supplydesk2",
   now = () => Date.now(),
   day = 86400000,
   date = (t) =>
@@ -10939,6 +10977,7 @@ function seed() {
       id,
       t,
       d: dept[j % 5],
+      u: j % 5 ? "sample-user" : Math.floor(j / 5) % 2 ? "requester2" : "requester",
       s,
       a: [[i, q]],
       why: "Department office supplies",
@@ -10968,6 +11007,139 @@ function seed() {
   );
   return { items, req, log };
 }
+/* ---------- Accounts, access rules and business rules ---------- */
+const ROLES = ["Supply staff", "Requester", "Supervisor", "Management"],
+  accounts = [
+    { username: "requester", role: "Requester", department: "Registrar" },
+    { username: "requester2", role: "Requester", department: "Registrar" },
+    { username: "supervisor", role: "Supervisor" },
+    { username: "supply-staff", role: "Supply staff" },
+    { username: "management", role: "Management" },
+  ],
+  sessionKey = "supplydesk-user",
+  historyTypes = ["Submitted", "Approved", "Rejected", "Released", "Issue"];
+let me = null,
+  flash = null;
+function check(v, msg) {
+  if (!v) throw Error(msg);
+}
+// A requester only sees requests submitted from their own account.
+function visible(d, u) {
+  return u.role === "Requester" ? d.req.filter((x) => x.u === u.username) : d.req;
+}
+function visibleLog(d, u) {
+  if (u.role !== "Requester") return d.log;
+  const ids = new Set(visible(d, u).map((x) => x.id));
+  return d.log.filter((l) => ids.has(l.ref) && historyTypes.includes(l.type));
+}
+const label = (t) => (t === "Receipt" ? "Stock in" : t);
+// Rules shared by the forms and the POC checks. Every function validates first,
+// then changes the data, so a refused action never leaves a partial change.
+const E = {
+  log(d, u, type, ref, i, q) {
+    d.log.unshift({ type, ref, i, q, t: now(), r: u.role, actor: u.username });
+  },
+  as(u, role) {
+    check(u, "Sign in required");
+    check(u.role === role, "Permission denied for " + u.role + " accounts.");
+  },
+  why(text) {
+    text = String(text ?? "").trim();
+    check(text && text.length <= 160, "Enter a reason or reference (up to 160 characters).");
+    return text;
+  },
+  item(d, i) {
+    check(Number.isInteger(i) && d.items[i], "Unknown supply item");
+    return d.items[i];
+  },
+  submit(d, u, lines, why) {
+    E.as(u, "Requester");
+    why = E.why(why);
+    check(
+      Array.isArray(lines) &&
+        lines.length &&
+        new Set(lines.map((v) => v[0])).size === lines.length &&
+        lines.every(([i, q]) => d.items[i] && Number.isInteger(q) && q > 0 && q <= 99999),
+      "Choose distinct items with positive quantities.",
+    );
+    const id = "REQ-" + (1001 + d.req.length);
+    d.req.unshift({ a: lines, id, why, d: u.department, u: u.username, s: "Pending", t: now() });
+    E.log(d, u, "Submitted", id);
+    return id;
+  },
+  decide(d, u, id, kind, why) {
+    E.as(u, "Supervisor");
+    why = E.why(why);
+    const r = d.req.find((x) => x.id === id);
+    check(r && r.s === "Pending", "Only pending requests can be decided.");
+    check(kind === "Approved" || kind === "Rejected", "Choose Approved or Rejected.");
+    r.note = why;
+    r.s = kind;
+    E.log(d, u, kind, id);
+  },
+  // Approval never touches stock. Release does, automatically and all-or-nothing.
+  release(d, u, id, codes, confirmed) {
+    E.as(u, "Supply staff");
+    const r = d.req.find((x) => x.id === id);
+    check(r && r.s === "Approved", "Only approved requests can be released.");
+    check(confirmed === true, "Confirm physical handover first.");
+    check(Array.isArray(codes) && codes.length === r.a.length, "Enter a code for every item.");
+    r.a.forEach(([i], k) =>
+      check(
+        String(codes[k]).trim().toUpperCase() === code(i),
+        "Code mismatch for " + d.items[i].n,
+      ),
+    );
+    r.a.forEach(([i, q]) =>
+      check(
+        d.items[i].q >= q,
+        "Insufficient stock for " + d.items[i].n + ". No items released.",
+      ),
+    );
+    r.a.forEach(([i, q]) => {
+      d.items[i].q -= q;
+      E.log(d, u, "Issue", id, i, -q);
+    });
+    r.s = "Released";
+    E.log(d, u, "Released", id);
+  },
+  stockIn(d, u, i, q, ref) {
+    E.as(u, "Supply staff");
+    const x = E.item(d, i);
+    ref = E.why(ref);
+    check(Number.isInteger(q) && q > 0 && q <= 99999, "Enter a positive whole quantity.");
+    x.q += q;
+    E.log(d, u, "Receipt", ref, i, q);
+  },
+  stockOut(d, u, i, q, ref) {
+    E.as(u, "Supply staff");
+    const x = E.item(d, i);
+    ref = E.why(ref);
+    check(Number.isInteger(q) && q > 0 && q <= 99999, "Enter a positive whole quantity.");
+    check(x.q >= q, "Insufficient stock. Only " + x.q + " " + x.u + " on hand.");
+    x.q -= q;
+    E.log(d, u, "Stock out", ref, i, -q);
+  },
+  adjust(d, u, i, q, ref) {
+    E.as(u, "Supply staff");
+    const x = E.item(d, i);
+    ref = E.why(ref);
+    check(Number.isInteger(q) && q !== 0 && Math.abs(q) <= 99999, "Enter a non-zero whole quantity.");
+    check(x.q + q >= 0, "Stock cannot fall below zero.");
+    x.q += q;
+    E.log(d, u, "Adjustment", ref, i, q);
+  },
+  setMin(d, u, i, q, ref) {
+    E.as(u, "Supply staff");
+    const x = E.item(d, i);
+    ref = E.why(ref);
+    check(Number.isInteger(q) && q >= 0 && q <= 99999, "Enter a whole number, 0 or more.");
+    E.log(d, u, "Minimum " + x.min + " → " + q, ref, i);
+    x.min = q;
+  },
+};
+
+/* ---------- Sign-in. Switching accounts requires signing out first ---------- */
 const postgres = window.postgresMode;
 let snapshot;
 async function syncDatabase(command) {
@@ -10987,6 +11159,53 @@ async function syncDatabase(command) {
   snapshot = next;
 }
 if (!postgres && !localStorage[key]) localStorage[key] = JSON.stringify(seed());
+function showGate() {
+  document.body.classList.add("locked");
+  gate.innerHTML =
+    '<div class="gateBox"><b>SupplyDesk</b><h1>Sign in</h1><p>Standalone demo with simulated accounts. Records stay in this browser. To use a different account, sign out first, then sign in again.</p>' +
+    accounts
+      .map(
+        (a) =>
+          "<button type=button class=acct onclick=\"signIn('" +
+          a.username +
+          "')\"><b>" +
+          a.username +
+          "</b><small>" +
+          a.role +
+          (a.department ? " · " + a.department : "") +
+          "</small></button>",
+      )
+      .join("") +
+    "</div>";
+}
+function signIn(name) {
+  if (me) return; // already signed in: sign out first
+  const a = accounts.find((x) => x.username === name);
+  if (!a) return;
+  sessionStorage.setItem(sessionKey, name);
+  me = a;
+  boot();
+}
+function signOut() {
+  sessionStorage.removeItem(sessionKey);
+  me = null;
+  flash = null;
+  showGate();
+}
+function boot() {
+  document.body.classList.remove("locked");
+  account.innerHTML =
+    "<b>" +
+    esc(me.username) +
+    " · " +
+    esc(me.role) +
+    "</b>" +
+    (postgres
+      ? '<form method="post" action="/logout" style="margin:0"><button>Sign out</button></form>'
+      : '<button type=button onclick="signOut()">Sign out</button>');
+  go(0);
+}
+
 let db, page, R, requests, raw, rows;
 const btn = (n, a, c = "link") =>
     '<button type=button class="' +
@@ -10997,7 +11216,14 @@ const btn = (n, a, c = "link") =>
     n +
     "</button>",
   badge = (s, c = s) => '<span class="' + c + '">● &nbsp;' + s + "</span>",
-  opts = (a) => a.map((x) => "<option>" + x + "</option>").join(""),
+  opts = (a) =>
+    a
+      .map((x) =>
+        Array.isArray(x)
+          ? '<option value="' + x[0] + '">' + x[1] + "</option>"
+          : "<option>" + x + "</option>",
+      )
+      .join(""),
   low = (x) => x.q <= x.min;
 function table(h, a) {
   return (
@@ -11010,16 +11236,16 @@ function table(h, a) {
   );
 }
 function go(p, filter = "All") {
-  if (postgres && !snapshot) return;
+  if (!me || (postgres && !snapshot)) return;
   raw = postgres ? JSON.stringify(snapshot.data) : localStorage[key];
   db = JSON.parse(raw);
-  R = role.selectedIndex;
+  R = ROLES.indexOf(me.role);
   page = p;
-  requests = db.req.filter((x) => R !== 1 || x.d === dept[0]);
+  requests = visible(db, me);
   menu.innerHTML =
     "<small> &nbsp; WORKSPACE</small>" +
     names
-      .slice(0, R === 1 ? 3 : 6)
+      .slice(0, R === 1 ? 3 : 7)
       .map((n, i) => btn(icon(i) + n, "go(" + i + ")", i === p ? "active" : ""))
       .join("");
   crumb.innerHTML = "Workspace &nbsp; / &nbsp; <b>" + names[p] + "</b>";
@@ -11030,23 +11256,35 @@ function go(p, filter = "All") {
     [
       date(now()) +
         " &nbsp;·&nbsp; " +
-        (R === 1 ? dept[0] : "University Supply Office"),
-      "Track department requests from submission to release.",
+        (R === 1 ? esc(me.department) : "University Supply Office"),
+      R === 1
+        ? "Only requests submitted from your account are shown."
+        : "Track department requests from submission to release.",
       "Look up supplies by name or scan a code into the search field.",
-      "Posted receipts, issues and corrections.",
-      "Next week’s demand uses four completed weeks of issues (SES α = 0.3). Empty weeks count as zero. MAE compares the last three weekly predictions with actual issues.",
+      "Every stock in, stock out and release. Approved requests deduct stock automatically when released.",
+      "What to reorder and when, based on supplies actually released (SES α = 0.3).",
       "Recorded actions. Sample history includes stock postings.",
+      "The seven proof-of-concept scenarios, run on a throw-away copy of the records. Nothing here changes real stock.",
     ][p] +
     "</p></div>" +
     (!R && [0, 2, 3].includes(p)
-      ? btn("＋ Receive stock", "stock()", "primary")
+      ? btn("＋ Stock in", "stock(0,'in')", "primary") +
+        btn("－ Stock out", "stock(0,'out')", "primary")
       : R === 1 && p < 2
         ? btn("＋ New request", "newReq()", "primary")
         : p === 4
           ? btn("Export CSV", "downloadReport()", "primary")
-          : "") +
+          : p === 6
+            ? btn("Run all checks", "runPoc()", "primary")
+            : "") +
     "</div>";
+  if (flash && now() - flash.t < 8000 && flash.page === p)
+    screenArea.innerHTML +=
+      '<address><article role=status style="color:#087c64">✔ &nbsp;' +
+      esc(flash.text) +
+      "</article></address>";
   if (!p) return overview();
+  if (p === 6) return pocPage();
   screenArea.innerHTML +=
     '<div id=filters><input type=search id=query placeholder="Search ' +
     names[p].toLowerCase() +
@@ -11057,7 +11295,7 @@ function go(p, filter = "All") {
         [],
         ["Pending", "Approved", "Released", "Rejected"],
         ["Needs attention", "In stock"],
-        ["Receipt", "Issue", "Adjustment", "Opening"],
+        [["Receipt", "Stock in"], "Stock out", "Issue", "Adjustment", "Opening"],
         [],
         [],
       ][p],
@@ -11075,10 +11313,13 @@ function go(p, filter = "All") {
 }
 function requestTable(a) {
   return table(
-    "Request ID|Department|Supplies|Submitted|Status|",
+    "Request ID|Department|" +
+      (R === 1 ? "" : "Requested by|") +
+      "Supplies|Submitted|Status|",
     a.map((x) => [
       btn(x.id, "detail(" + db.req.indexOf(x) + ")"),
       x.d,
+      ...(R === 1 ? [] : [esc(x.u || "Sample data")]),
       db.items[x.a[0][0]].n + (x.a.length > 1 ? " +" + (x.a.length - 1) : ""),
       date(x.t),
       badge(x.s),
@@ -11119,7 +11360,7 @@ function overview() {
       )
       .join("") +
     '</div><div class="grid split"><address><article><h2>' +
-    (postgres && R === 1 ? "Department issues" : "Stock activity") +
+    (R === 1 ? "Your request activity" : "Stock activity") +
     "</h2><small>Last 7 days</small></article>" +
     chart() +
     "</address><address><article><h2>Stock alerts</h2>" +
@@ -11141,22 +11382,25 @@ function overview() {
           "</article>",
       )
       .join("") || "<article>All items above minimum</article>") +
-    "</address></div><address><article><h2>Recent requests</h2>" +
+    "</address></div><address><article><h2>" +
+    (R === 1 ? "Your recent requests" : "Recent requests") +
+    "</h2>" +
     btn("View all →", "go(1)") +
     "</article>" +
     requestTable(requests.slice(0, 5)) +
     "</address>";
 }
 function chart() {
-  let days = Array.from({ length: 7 }, (_, i) => date(now() - (6 - i) * day)),
+  let logs = visibleLog(db, me),
+    days = Array.from({ length: 7 }, (_, i) => date(now() - (6 - i) * day)),
     a = days.map((d) =>
-      ["Receipt", "Issue"].map(
-        (k) => db.log.filter((x) => date(x.t) === d && x.type === k).length,
+      [["Receipt"], ["Issue", "Stock out"]].map(
+        (ks) => logs.filter((x) => date(x.t) === d && ks.includes(x.type)).length,
       ),
     ),
     m = Math.max(2, ...a.flat());
   return (
-    '<div style="padding:0 20px;color:#66748a;font-size:12px">Movements &nbsp; <b style="color:#3265de">● Receipts</b> &nbsp; <b style="color:#098573">● Issues</b><div style="display:flex;margin:24px 0 38px;height:144px;background:repeating-linear-gradient(#e8edf4 0 1px,transparent 1px 48px);border-bottom:1px solid #ddd">' +
+    '<div style="padding:0 20px;color:#66748a;font-size:12px">Movements &nbsp; <b style="color:#3265de">● Stock in</b> &nbsp; <b style="color:#098573">● Issues &amp; stock out</b><div style="display:flex;margin:24px 0 38px;height:144px;background:repeating-linear-gradient(#e8edf4 0 1px,transparent 1px 48px);border-bottom:1px solid #ddd">' +
     a
       .map(
         (v, i) =>
@@ -11182,8 +11426,18 @@ function chart() {
   );
 }
 
+/* ---------- Reports: forecast in plain language ---------- */
 const head =
-  "Code|Item|Unit|Balance|Minimum|4 weeks ago|3 weeks ago|2 weeks ago|Last week|Forecast|SES MAE|Naive MAE";
+    "Code|Item|Balance|Minimum|4 weeks ago|3 weeks ago|2 weeks ago|Last week|Forecast next week|Weeks of stock left|Suggested order|What to do|SES MAE|Naive MAE|More accurate",
+  ACTION = 11,
+  legend =
+    '<div class=legend><b>How to read this report.</b> Only supplies actually released to requesters count as demand. Requests that were not released are ignored.<ul>' +
+    "<li><b>Forecast next week</b>: units we expect to be released next week. It weighs recent weeks more heavily (Simple Exponential Smoothing, α = 0.3). It is advice, not an automatic order.</li>" +
+    "<li><b>Weeks of stock left</b>: balance ÷ forecast. Under 1 week means you may run out before the next delivery.</li>" +
+    "<li><b>Suggested order</b>: 4 weeks of forecast demand + minimum stock − balance. Zero means no order is needed.</li>" +
+    "<li><b>SES MAE</b>: how far off the forecast was, on average, in units per week, when tested on the last 3 weeks. Lower is better. Example: 2.00 means the forecast is usually off by about 2 units.</li>" +
+    "<li><b>Naive MAE</b>: the same error if we simply guessed “next week = last week”. If SES MAE is lower, the forecast beats that simple guess, so trust the forecast. If it is higher, use last week’s usage as your guide.</li>" +
+    "<li><b>More accurate</b> compares the two errors. “Not enough history” means fewer than 2 weeks had releases, so the forecast is only a rough guide.</li></ul></div>";
 function report(x, i) {
   let w = [0, 0, 0, 0],
     t = new Date();
@@ -11201,23 +11455,61 @@ function report(x, i) {
     b += Math.abs(w[j] - w[j - 1]);
     a = 0.3 * w[j] + 0.7 * a;
   }
-  return [
+  const ses = e / 3,
+    naive = b / 3,
+    weeks = a > 0 ? x.q / a : null,
+    active = w.filter((v) => v > 0).length;
+  let act, cls;
+  if (!x.q) {
+    act = "Order now: out of stock";
+    cls = "red";
+  } else if (!active) {
+    act = low(x) ? "Low stock: restock to minimum" : "No recent use: no action";
+    cls = low(x) ? "orange" : "green";
+  } else if (weeks < 1) {
+    act = "Order now: runs out within a week";
+    cls = "red";
+  } else if (weeks < 2) {
+    act = "Order soon: under 2 weeks left";
+    cls = "orange";
+  } else if (low(x)) {
+    act = "Order soon: at or below minimum";
+    cls = "orange";
+  } else {
+    act = "Stock is enough";
+    cls = "green";
+  }
+  const r = [
     code(i),
     x.n,
-    x.u,
-    x.q,
+    x.q + " " + x.u,
     x.min,
     ...w,
-    ...[a, e / 3, b / 3].map((n) => n.toFixed(2)),
+    a.toFixed(1),
+    weeks === null ? "No demand" : weeks.toFixed(1),
+    Math.max(0, Math.ceil(a * 4 + x.min - x.q)),
+    act,
+    ses.toFixed(2),
+    naive.toFixed(2),
+    active < 2
+      ? "Not enough history"
+      : ses < naive
+        ? "Forecast (SES)"
+        : ses > naive
+          ? "Last week’s use"
+          : "Same",
   ];
+  r.cls = cls;
+  return r;
 }
 function downloadReport() {
+  const q = (v) => '"' + String(v).replaceAll('"', '""') + '"';
   let a = document.createElement("a");
   a.href =
     "data:text/csv;charset=utf-8," +
     encodeURIComponent(
       "\ufeff" +
-        [head.split("|"), ...rows].map((r) => r.join(",")).join("\r\n"),
+        [head.split("|"), ...rows].map((r) => r.map(q).join(",")).join("\r\n"),
     );
   a.download = "stock-report.csv";
   a.click();
@@ -11234,6 +11526,7 @@ function list() {
           match([
             x.id,
             x.d,
+            x.u || "",
             ...x.a.map(([i]) => db.items[i].n + " " + code(i)),
           ]),
       ),
@@ -11254,14 +11547,27 @@ function list() {
                   !x.q ? "Out of stock" : low(x) ? "Low stock" : "In stock",
                   !x.q ? "red" : low(x) ? "orange" : "green",
                 ),
-                !R ? btn("Manage", "stock(" + i + ")") : "",
+                !R
+                  ? btn("Stock in", "stock(" + i + ",'in')") +
+                    btn("Stock out", "stock(" + i + ",'out')") +
+                    btn("Manage", "stock(" + i + ",'manage')")
+                  : "",
               ],
             ]
           : [],
       ),
     );
-  if (page === 4)
-    result.innerHTML = table(head, (rows = db.items.map(report).filter(match)));
+  if (page === 4) {
+    rows = db.items.map(report).filter(match);
+    result.innerHTML =
+      legend +
+      table(
+        head,
+        rows.map((r) =>
+          r.map((v, k) => (k === ACTION ? badge(v, r.cls) : v)),
+        ),
+      );
+  }
   if (page === 3 || page === 5)
     result.innerHTML = table(
       "Date & time|Role|Action|Item|Change|Reference / reason",
@@ -11270,7 +11576,7 @@ function list() {
         .map((l) => [
           new Date(l.t).toLocaleString(),
           esc(l.r) + (l.actor ? "<small>" + esc(l.actor) + "</small>" : ""),
-          l.type,
+          label(l.type),
           db.items[l.i]?.n || "—",
           l.q > 0 ? "+" + l.q : (l.q ?? "—"),
           esc(l.ref),
@@ -11278,7 +11584,7 @@ function list() {
         .filter(match),
     );
 }
-function openForm(title, body, label, action) {
+function openForm(title, body, buttonLabel, action) {
   f.innerHTML =
     "<div class=row><h2>" +
     title +
@@ -11287,7 +11593,7 @@ function openForm(title, body, label, action) {
     "</div><hr>" +
     body +
     "<p id=err role=alert></p>" +
-    (label ? "<button class=primary>" + label + "</button>" : "");
+    (buttonLabel ? "<button class=primary>" + buttonLabel + "</button>" : "");
   let version = raw;
   const revision = snapshot?.revision;
   f.onsubmit = (e) => {
@@ -11298,7 +11604,9 @@ function openForm(title, body, label, action) {
         if (!postgres && localStorage[key] !== version)
           throw Error("Records changed. Close and reopen this form.");
         db = JSON.parse(version);
-        const command = action();
+        const out = action();
+        if (!out) return;
+        const { flash: text, ...command } = out;
         if (postgres) {
           f.inert = true;
           modal.oncancel = (event) => event.preventDefault();
@@ -11313,6 +11621,7 @@ function openForm(title, body, label, action) {
             modal.oncancel = null;
           }
         } else localStorage[key] = JSON.stringify(db);
+        if (text) flash = { text, page, t: now() };
         modal.close();
         go(page);
       } catch (e) {
@@ -11329,12 +11638,6 @@ modal.onclose = () => go(page);
 window.onstorage = () => {
   if (!modal.open) go(page);
 };
-function record(type, ref, i, q) {
-  db.log.unshift({ type, ref, i, q, t: now(), r: role.value });
-}
-function check(v, msg) {
-  if (!v) throw Error(msg);
-}
 const reason =
     '<label>Reason or reference<input id=reasonField required maxlength=160 pattern=".*\\S.*"></label>',
   catalog = () =>
@@ -11352,40 +11655,74 @@ const reason =
           ")</option>",
       )
       .join("");
-function stock(i = 0) {
+function stockPreview() {
+  const x = db.items[+item.value],
+    q = Number(amount.value),
+    op = operation.value;
+  if (!x || amount.value === "" || !Number.isInteger(q))
+    return (preview.textContent = "");
+  const n = op === "Stock out" ? x.q - q : x.q + q;
+  preview.textContent =
+    op === "Change minimum"
+      ? "Alert threshold " + x.min + " → " + q
+      : "Balance " + x.q + " → " + n + " " + x.u + (n < 0 ? " (not allowed)" : "");
+}
+function stock(i = 0, mode = "manage") {
+  const ops = { in: ["Receipt"], out: ["Stock out"], manage: ["Adjustment", "Change minimum"] }[mode],
+    title = { in: "Stock in", out: "Stock out", manage: "Manage stock" }[mode],
+    qty = { in: "Quantity received", out: "Quantity taken out", manage: "Quantity" }[mode],
+    why = {
+      in: "Delivery or reference (e.g. delivery receipt no.)",
+      out: "Reason (e.g. damaged, expired, internal use)",
+      manage: "Reason or reference",
+    }[mode];
   openForm(
-    "Manage stock",
-    "<label>Supply<select id=item>" +
+    title,
+    "<label>Supply<select id=item onchange=stockPreview()>" +
       catalog() +
-      "</select></label><label>Action<select id=operation>" +
-      opts(["Receipt", "Adjustment", "Change minimum"]) +
-      "</select></label><label>Quantity<input id=amount type=number required min=-99999 max=99999></label><p>Use a signed change for adjustments. For a minimum, enter the new alert threshold.</p>" +
-      reason,
-    "Save change",
+      "</select></label>" +
+      (ops.length > 1
+        ? "<label>Action<select id=operation onchange=stockPreview()>" +
+          opts(ops) +
+          "</select></label>"
+        : '<input id=operation type=hidden value="' + ops[0] + '">') +
+      "<label>" +
+      qty +
+      "<input id=amount type=number required oninput=stockPreview() min=" +
+      (mode === "manage" ? -99999 : 1) +
+      " max=99999></label><p id=preview></p>" +
+      (mode === "manage"
+        ? "<p>Use a signed change for adjustments. For a minimum, enter the new alert threshold.</p>"
+        : mode === "out"
+          ? "<p>Stock out is for items leaving the office without a request (damage, expiry, internal use). Approved requests are released from the Requests page and deduct stock automatically.</p>"
+          : "") +
+      reason.replace("Reason or reference", why),
+    "Save " + title.toLowerCase(),
     () => {
       let j = +item.value,
         x = db.items[j],
         q = +amount.value,
-        k = operation.selectedIndex,
-        ref = reasonField.value.trim();
-      check(
-        !R &&
-          ref &&
-          Number.isInteger(q) &&
-          (k === 2 ? q >= 0 : k === 0 ? q > 0 : q !== 0 && x.q + q >= 0),
-        "Check the quantity and reason. Stock cannot fall below zero.",
-      );
-      if (k === 2) {
-        record("Minimum " + x.min + " → " + q, ref, j);
-        x.min = q;
-      } else {
-        x.q += q;
-        record(operation.value, ref, j, q);
-      }
-      return { kind: operation.value, i: j, q, reason: ref };
+        ref = reasonField.value,
+        op = operation.value,
+        text = title + ": " + x.n + " balance " + x.q + " → ";
+      if (op === "Receipt") E.stockIn(db, me, j, q, ref);
+      else if (op === "Stock out") E.stockOut(db, me, j, q, ref);
+      else if (op === "Adjustment") E.adjust(db, me, j, q, ref);
+      else E.setMin(db, me, j, q, ref);
+      return {
+        kind: op,
+        i: j,
+        q,
+        reason: ref.trim(),
+        flash:
+          op === "Change minimum"
+            ? "Minimum updated for " + x.n + "."
+            : text + x.q + " " + x.u + ".",
+      };
     },
   );
   item.value = i;
+  stockPreview();
 }
 function line() {
   lines.insertAdjacentHTML(
@@ -11399,7 +11736,7 @@ function line() {
 }
 function newReq() {
   openForm(
-    "New request · " + dept[0],
+    "New request · " + esc(me.department),
     "<div id=lines></div>" + btn("＋ Add item", "line()") + reason,
     "Submit request",
     () => {
@@ -11407,19 +11744,9 @@ function newReq() {
           +l.children[0].value,
           +l.children[1].value,
         ]),
-        why = reasonField.value.trim(),
-        id = "REQ-" + (1001 + db.req.length);
-      check(
-        R === 1 &&
-          why &&
-          a.length &&
-          new Set(a.map((v) => v[0])).size === a.length &&
-          a.every(([i, q]) => db.items[i] && Number.isInteger(q) && q > 0),
-        "Enter a reason and choose distinct items with positive quantities.",
-      );
-      db.req.unshift({ a, id, why, d: dept[0], s: "Pending", t: now() });
-      record("Submitted", id);
-      return { kind: "Submitted", lines: a, reason: why };
+        why = reasonField.value;
+      E.submit(db, me, a, why);
+      return { kind: "Submitted", lines: a, reason: why.trim() };
     },
   );
   line();
@@ -11431,12 +11758,14 @@ function detail(j) {
   openForm(
     x.id + " &nbsp; " + badge(x.s),
     "<b>" +
-      x.d +
-      "</b><p>" +
+      esc(x.d) +
+      "</b>" +
+      (R === 1 ? "" : "<small>Requested by " + esc(x.u || "Sample data") + "</small>") +
+      "<p>" +
       esc(x.why) +
       "</p><address>" +
       table(
-        "Supply|Requested|On hand|Issued",
+        "Supply|Requested|On hand|" + (x.s === "Approved" ? "After release" : "Issued"),
         x.a.map(([i, q]) => [
           db.items[i].n +
             "<small>" +
@@ -11446,7 +11775,13 @@ function detail(j) {
             "</small>",
           q,
           db.items[i].q,
-          x.s === "Released" ? q : 0,
+          x.s === "Approved"
+            ? db.items[i].q >= q
+              ? db.items[i].q - q
+              : badge("Short by " + (q - db.items[i].q), "red")
+            : x.s === "Released"
+              ? q
+              : 0,
         ]),
       ) +
       "</address><p>" +
@@ -11471,7 +11806,8 @@ function detail(j) {
           "</select></label>" +
           reason
         : issue
-          ? x.a
+          ? "<p>Scan or type each item’s code to confirm it is the right item. Stock is deducted automatically when you confirm the release.</p>" +
+            x.a
               .map(
                 ([i]) =>
                   "<label>" +
@@ -11490,45 +11826,248 @@ function detail(j) {
     () => {
       let y = db.req[j];
       if (review) {
-        y.note = reasonField.value.trim();
-        check(y.note, "Enter a reason");
-        y.s = decision.value;
-      } else if (issue) {
-        for (let [i, q] of y.a) {
-          check(
-            document
-              .getElementById("scan" + i)
-              .value.trim()
-              .toUpperCase() === code(i),
-            "Code mismatch for " + db.items[i].n,
-          );
-          check(
-            db.items[i].q >= q,
-            "Insufficient stock for " + db.items[i].n + ". No items released.",
-          );
-          db.items[i].q -= q;
-          record("Issue", y.id, i, -q);
-        }
-        y.s = "Released";
-      } else return;
-      record(y.s, y.id);
-      return review
-        ? { kind: y.s, id: y.id, reason: y.note }
-        : {
-            kind: y.s,
-            id: y.id,
-            confirmed:
-              postgres && f.querySelector("input[type=checkbox]").checked,
-            codes: y.a.map(([i]) =>
-              document
-                .getElementById("scan" + i)
-                .value.trim()
-                .toUpperCase(),
-            ),
-          };
+        E.decide(db, me, y.id, decision.value, reasonField.value);
+        return {
+          kind: decision.value,
+          id: y.id,
+          reason: reasonField.value.trim(),
+          flash:
+            y.id +
+            " " +
+            decision.value.toLowerCase() +
+            ". Stock is not changed until release.",
+        };
+      }
+      if (!issue) return;
+      const codes = y.a.map(([i]) =>
+          document.getElementById("scan" + i).value.trim().toUpperCase(),
+        ),
+        box = f.querySelector("input[type=checkbox]"),
+        moves = y.a.map(
+          ([i, q]) =>
+            db.items[i].n + " " + db.items[i].q + " → " + (db.items[i].q - q),
+        );
+      E.release(db, me, y.id, codes, !!box?.checked);
+      return {
+        kind: "Released",
+        id: y.id,
+        confirmed: true,
+        codes,
+        flash:
+          y.id + " released. Stock deducted automatically: " + moves.join("; ") + ".",
+      };
     },
   );
 }
+
+/* ---------- POC checks (PDF section 15.4, POC-01 to POC-07) ---------- */
+function sandbox() {
+  const user = (username, role, department) => ({ username, role, department });
+  return {
+    d: JSON.parse(JSON.stringify(db)),
+    A: user("poc-requester-a", "Requester", "Registrar"),
+    B: user("poc-requester-b", "Requester", "Registrar"),
+    SUP: user("poc-supervisor", "Supervisor"),
+    ST: user("poc-staff", "Supply staff"),
+    MG: user("poc-management", "Management"),
+  };
+}
+function fails(fn, pattern, msg) {
+  try {
+    fn();
+  } catch (e) {
+    return check(pattern.test(e.message), msg + " (got: " + e.message + ")");
+  }
+  throw Error(msg + " (nothing was refused)");
+}
+const clone = (v) => JSON.parse(JSON.stringify(v)),
+  approved = (s, lines) => {
+    const id = E.submit(s.d, s.A, lines, "POC supplies");
+    E.decide(s.d, s.SUP, id, "Approved", "Reviewed");
+    return id;
+  },
+  setBalance = (s, i, n) => {
+    const diff = n - s.d.items[i].q;
+    if (diff) E.adjust(s.d, s.ST, i, diff, "Set test balance to " + n);
+  },
+  issues = (d, id) => d.log.filter((l) => l.ref === id && l.type === "Issue");
+const POC = [
+  [
+    "POC-01",
+    "Request and approval",
+    "A requester submits a request for 3 reams of SUP-001. A supervisor approves it. Reopen the request.",
+    "The same request ID shows Approved. Stock is unchanged and no issue is recorded.",
+    (s) => {
+      const items = JSON.stringify(s.d.items),
+        id = approved(s, [[0, 3]]),
+        reopened = clone(s.d);
+      check(
+        reopened.req.find((x) => x.id === id)?.s === "Approved",
+        "Request is not Approved after reopening",
+      );
+      check(JSON.stringify(reopened.items) === items, "Approval changed stock");
+      check(!issues(reopened, id).length, "An issue was recorded at approval");
+      return id + " is Approved. Balances unchanged. No issue entry.";
+    },
+  ],
+  [
+    "POC-02",
+    "Roles and department access",
+    "Act while signed out. Approve as a requester. Change stock as Management. Read another account’s requests as a requester.",
+    "Signed-out and forbidden actions are refused. A requester sees only requests from their own account, even inside the same department.",
+    (s) => {
+      fails(() => E.submit(s.d, null, [[0, 1]], "x"), /Sign in/, "Signed-out access must be refused");
+      const mine = E.submit(s.d, s.A, [[0, 1]], "Mine"),
+        theirs = E.submit(s.d, s.B, [[1, 1]], "Theirs");
+      fails(() => E.decide(s.d, s.A, mine, "Approved", "self"), /Permission/, "A requester must not approve");
+      fails(() => E.stockIn(s.d, s.MG, 0, 1, "x"), /Permission/, "Management must not change stock");
+      fails(() => E.release(s.d, s.A, mine, ["SUP-001"], true), /Permission/, "A requester must not release");
+      const a = visible(s.d, s.A).map((x) => x.id),
+        b = visible(s.d, s.B).map((x) => x.id);
+      check(a.length === 1 && a[0] === mine, "Requester A can see other accounts’ requests");
+      check(b.length === 1 && b[0] === theirs, "Requester B can see other accounts’ requests");
+      check(visibleLog(s.d, s.A).every((l) => l.ref === mine), "Requester A can see other accounts’ history");
+      check(visible(s.d, s.SUP).length === s.d.req.length, "A supervisor must see every request");
+      return "Forbidden actions refused. Each requester sees only their own request.";
+    },
+  ],
+  [
+    "POC-03",
+    "QR item verification",
+    "A release needs SUP-001. Scan SUP-002, then SUP-001. Try without confirming handover. Type the code by hand.",
+    "The wrong label is rejected. The right code is accepted, typed or scanned. Stock stays unchanged until handover is confirmed.",
+    (s) => {
+      const id = approved(s, [[0, 1]]),
+        before = JSON.stringify(s.d);
+      fails(() => E.release(s.d, s.ST, id, ["SUP-002"], true), /mismatch/, "A wrong item code must be rejected");
+      fails(() => E.release(s.d, s.ST, id, ["SUP-001"], false), /handover/, "Release needs confirmed handover");
+      check(JSON.stringify(s.d) === before, "A refused release changed records");
+      E.release(s.d, s.ST, id, [" sup-001 "], true);
+      check(s.d.req.find((x) => x.id === id).s === "Released", "Typed code was not accepted");
+      return "Wrong code and unconfirmed handover refused. Typed SUP-001 accepted.";
+    },
+  ],
+  [
+    "POC-04",
+    "Stock shortage after approval",
+    "Approve a two-item request. Before release, reduce the second item’s stock below the requested quantity. Attempt release.",
+    "The release is blocked. Neither balance changes, no issue is recorded, and the request stays Approved.",
+    (s) => {
+      setBalance(s, 0, Math.max(s.d.items[0].q, 3));
+      const id = approved(s, [[0, 3], [1, 2]]);
+      setBalance(s, 1, 1);
+      const before = JSON.stringify(s.d);
+      fails(() => E.release(s.d, s.ST, id, ["SUP-001", "SUP-002"], true), /Insufficient/, "A shortage must block release");
+      check(JSON.stringify(s.d) === before, "A blocked release changed records");
+      check(s.d.req.find((x) => x.id === id).s === "Approved", "Request left Approved");
+      return "Release blocked: Insufficient stock. No balance or log entry changed.";
+    },
+  ],
+  [
+    "POC-05",
+    "Repeated or simultaneous release",
+    "Open the same approved request in two staff sessions. Confirm release in both, then retry.",
+    "Only one release succeeds. Stock decreases once, with one issue entry per line and one Released event.",
+    (s) => {
+      setBalance(s, 0, Math.max(s.d.items[0].q, 3));
+      setBalance(s, 1, Math.max(s.d.items[1].q, 2));
+      const id = approved(s, [[0, 3], [1, 2]]),
+        start = s.d.items.map((x) => x.q),
+        codes = ["SUP-001", "SUP-002"];
+      E.release(s.d, s.ST, id, codes, true);
+      fails(() => E.release(s.d, s.ST, id, codes, true), /approved/, "A second release must be refused");
+      fails(() => E.release(s.d, s.ST, id, codes, true), /approved/, "A retry must be refused");
+      check(s.d.items[0].q === start[0] - 3 && s.d.items[1].q === start[1] - 2, "Stock was deducted more than once");
+      check(issues(s.d, id).length === 2, "Expected one issue entry per line");
+      check(s.d.log.filter((l) => l.ref === id && l.type === "Released").length === 1, "Expected one Released event");
+      return "Second and retry refused. Stock reduced once. 2 issue entries, 1 Released event. The server also serializes real concurrent sessions (server/poc.py).";
+    },
+  ],
+  [
+    "POC-06",
+    "Competing requests (5 reams, 2 × 4)",
+    "Start with 5 reams. Approve two requests for 4 reams each. Release the first, then attempt the second.",
+    "The first release leaves 1 ream. The second is blocked, stays Approved, and creates no issue entry.",
+    (s) => {
+      setBalance(s, 0, 5);
+      const first = approved(s, [[0, 4]]),
+        second = approved(s, [[0, 4]]);
+      E.release(s.d, s.ST, first, ["SUP-001"], true);
+      check(s.d.items[0].q === 1, "Expected 1 ream left, found " + s.d.items[0].q);
+      const before = JSON.stringify(s.d);
+      fails(() => E.release(s.d, s.ST, second, ["SUP-001"], true), /Insufficient/, "The second release must be blocked");
+      check(JSON.stringify(s.d) === before, "Blocked release changed records");
+      check(
+        s.d.req.find((x) => x.id === second).s === "Approved" && !issues(s.d, second).length,
+        "Second request changed",
+      );
+      return "First released (1 ream left). Second blocked and still Approved.";
+    },
+  ],
+  [
+    "POC-07",
+    "Persistence and audit history",
+    "Complete a release, restart, then sign in as Management.",
+    "The request still shows Released. Balance and issue quantity agree. Audit entries show request, username and time.",
+    (s) => {
+      setBalance(s, 0, Math.max(s.d.items[0].q, 3));
+      const start = s.d.items[0].q,
+        id = approved(s, [[0, 3]]);
+      E.release(s.d, s.ST, id, ["SUP-001"], true);
+      const saved = clone(s.d),
+        trail = saved.log.filter((l) => l.ref === id).reverse();
+      check(saved.req.find((x) => x.id === id).s === "Released", "Request not Released after restart");
+      check(saved.items[0].q === start - 3, "Balance and issue quantity disagree");
+      check(
+        trail.map((l) => l.type + ":" + l.actor).join() ===
+          "Submitted:poc-requester-a,Approved:poc-supervisor,Issue:poc-staff,Released:poc-staff",
+        "Audit trail is incomplete",
+      );
+      check(trail.every((l) => l.t > 0 && l.ref === id), "Audit entry missing time or request");
+      check(trail[2].q === -3, "Issue quantity not recorded");
+      return "Trail: " + trail.map((l) => l.type).join(" → ") + ". Balance " + start + " → " + saved.items[0].q + ".";
+    },
+  ],
+];
+function pocRun() {
+  return POC.map(([id, name, , , test]) => {
+    try {
+      return { id, name, ok: true, detail: test(sandbox()) };
+    } catch (e) {
+      return { id, name, ok: false, detail: e.message };
+    }
+  });
+}
+let pocResult = {};
+function runPoc() {
+  pocResult = Object.fromEntries(pocRun().map((r) => [r.id, r]));
+  go(6);
+}
+function pocPage() {
+  screenArea.innerHTML +=
+    "<address>" +
+    table(
+      "ID|Scenario|Test|Pass criteria|Result",
+      POC.map(([id, name, scenario, pass]) => {
+        const r = pocResult[id];
+        return [
+          "<b>" + id + "</b>",
+          name,
+          '<div style="white-space:normal;min-width:220px">' + esc(scenario) + "</div>",
+          '<div style="white-space:normal;min-width:220px">' + esc(pass) + "</div>",
+          r
+            ? badge(r.ok ? "Pass" : "Fail", r.ok ? "green" : "red") +
+              '<small style="white-space:normal;max-width:300px">' +
+              esc(r.detail) +
+              "</small>"
+            : badge("Not run", "orange"),
+        ];
+      }),
+    ) +
+    "</address><p>These run the same rules the forms use, on a temporary copy of the current records. The PostgreSQL build is also checked with <code>python server/poc.py</code>, which exercises real sign-in, concurrent sessions and restart persistence.</p>";
+}
+
+/* ---------- Start ---------- */
 if (postgres) {
   document.querySelector("footer small").textContent =
     "Sample data · Local PostgreSQL";
@@ -11536,31 +12075,24 @@ if (postgres) {
     "afterend",
     '<button onclick="location.reload()">PostgreSQL · Refresh</button>',
   );
-  const container = role.parentElement;
-  role.disabled = true;
-  container.hidden = true;
-  container.style.display = "none";
-  container.insertAdjacentHTML(
-    "afterend",
-    '<form method="post" action="/logout"><b id="accountName"></b> <button>Sign out</button></form>',
-  );
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) location.reload();
   });
   syncDatabase()
     .then(() => {
-      const user = snapshot.user;
-      role.value = user.role;
-      if (user.department) dept[0] = user.department;
-      document.getElementById("accountName").textContent =
-        user.username + " · " + user.role;
-      go(0);
+      me = snapshot.user;
+      boot();
     })
     .catch(() => {
       screenArea.textContent =
         "Cannot load PostgreSQL records. Check the local server and refresh.";
     });
-} else go(0);
+} else {
+  me =
+    accounts.find((a) => a.username === sessionStorage.getItem(sessionKey)) ||
+    null;
+  me ? boot() : showGate();
+}
 </script>
   </body>
 </html>

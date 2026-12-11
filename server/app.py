@@ -89,10 +89,19 @@ def apply(data, c):
             seen.add(i)
         ref = "REQ-" + str(1001 + len(requests))
         requests.insert(
-            0, dict(id=ref, t=t, d=c["department"], why=reason, a=lines, s="Pending")
+            0,
+            dict(
+                id=ref,
+                t=t,
+                d=c["department"],
+                u=c["username"],
+                why=reason,
+                a=lines,
+                s="Pending",
+            ),
         )
         log(kind, ref)
-    elif kind in ("Receipt", "Adjustment", "Change minimum"):
+    elif kind in ("Receipt", "Stock out", "Adjustment", "Change minimum"):
         require(role == "Supply staff")
         i, q = c["i"], c["q"]
         item = validate(i, q)
@@ -100,6 +109,11 @@ def apply(data, c):
             require(q >= 0)
             log(f"Minimum {item['min']} → {q}", reason, i=i)
             item["min"] = q
+        elif kind == "Stock out":
+            require(q > 0, "Enter a positive quantity")
+            require(item["q"] >= q, "Insufficient stock")
+            item["q"] -= q
+            log(kind, reason, i=i, q=-q)
         else:
             require(q != 0 and (kind == "Adjustment" or q > 0) and item["q"] + q >= 0)
             item["q"] += q
@@ -176,7 +190,8 @@ def state():
                     (rev, Jsonb(data)),
                 )
         if user["role"] == "Requester":
-            data["req"] = [r for r in data["req"] if r["d"] == user["department"]]
+            # A requester sees only requests submitted from their own account.
+            data["req"] = [r for r in data["req"] if r.get("u") == user["username"]]
             ids = {r["id"] for r in data["req"]}
             data["log"] = [
                 l

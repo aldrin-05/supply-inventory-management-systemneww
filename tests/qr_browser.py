@@ -26,6 +26,7 @@ with sync_playwright() as p:
         await draw('SUP-001');
         const tick=setInterval(()=>{if(!camera.active)clearInterval(tick);else ctx.drawImage(feed,0,0)},80); return camera;
       };
+      signIn('supply-staff');
       go(2);
     }""")
     tab.get_by_role("button", name="QR labels", exact=True).click()

@@ -102,7 +102,7 @@ def test_transactions():
             requester = clients["Requester"]
             scoped = requester.get("/api/state", base_url=base).json["data"]
             assert all(r["d"] == "Finance Office" for r in scoped["req"])
-            assert scoped["req"][0]["id"] == ref
+            assert [r["id"] for r in scoped["req"]] == [ref]
             assert all(
                 l["ref"] in {r["id"] for r in scoped["req"]} for l in scoped["log"]
             )

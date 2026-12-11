@@ -8,7 +8,13 @@ import psycopg
 permissions = {
     "Requester": ("Submitted",),
     "Supervisor": ("Approved", "Rejected"),
-    "Supply staff": ("Receipt", "Adjustment", "Change minimum", "Released"),
+    "Supply staff": (
+        "Receipt",
+        "Stock out",
+        "Adjustment",
+        "Change minimum",
+        "Released",
+    ),
     "Management": (),
 }
 departments = (
@@ -83,6 +89,9 @@ def register(app):
         name = request.form.get("username", "").strip().lower()
         password = request.form.get("password", "")
         with psycopg.connect(**app.config["DB"]) as conn:
+            if current(conn):
+                # Already signed in: the account cannot be switched until sign-out.
+                return redirect("/", 303)
             row = conn.execute(
                 "SELECT password, blocked_until>now() FROM desk_users WHERE username=%s FOR UPDATE",
                 (name,),

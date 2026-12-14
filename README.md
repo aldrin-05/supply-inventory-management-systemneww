@@ -27,7 +27,7 @@ The local demo has four accounts. Open [SupplyDesk](http://127.0.0.1:8080) and u
 | --- | --- |
 | `requester` | 4requesting123 |
 | `requester2` | requester456 |
-| `supervisor` | kiromatigasulo |
+| `supervisor` | 4supervising123 |
 | `supply-staff` | supplystaff123 |
 
 These four accounts share one password for local demonstrations. The Windows owner can find it in the restricted file `../supplydesk-data/README.md`, outside this repository. Later resets do not update that file. Anyone with the password can use every role. Use sample data only and assign unique passwords before sharing access.

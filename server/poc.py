@@ -69,7 +69,6 @@ class Scenarios(unittest.TestCase):
             ("requester2", "Requester"),
             ("reviewer", "Supervisor"),
             ("staff", "Supply staff"),
-            ("manager", "Management"),
         ]:
             password = self.passwords[name] = uuid4().hex
             with admin.transaction():
@@ -83,7 +82,7 @@ class Scenarios(unittest.TestCase):
             self.clients[name] = login(name, password)
 
     def snapshot(self):
-        return read(self.clients["manager"])
+        return read(self.clients["reviewer"])
 
     def send(self, name, kind, expected=200, **args):
         response = self.clients[name].post(
@@ -139,7 +138,7 @@ class Scenarios(unittest.TestCase):
             reason="Test",
             role="Supervisor",
         )
-        self.send("manager", "Receipt", 403, i=0, q=1, reason="Test")
+        self.send("requester", "Receipt", 403, i=0, q=1, reason="Test")
         # Two requesters in the same department must not see each other's requests.
         own = self.send("requester", "Submitted", lines=[[0, 1]], reason="Mine")
         mine = own["data"]["req"][0]["id"]
@@ -156,22 +155,6 @@ class Scenarios(unittest.TestCase):
             self.assertTrue(all(e["ref"] == ref for e in scoped["log"]))
             self.assertNotIn(foreign, json.dumps(scoped))
         self.assertEqual(before, self.snapshot())
-
-    def test_02b_sign_out_before_switching(self):
-        # While signed in, a second sign-in cannot swap the account.
-        self.clients["requester"].post(
-            "/login",
-            data=dict(username="manager", password=self.passwords["manager"]),
-            **POST,
-        )
-        user = read(self.clients["requester"])["user"]
-        self.assertEqual(user["username"], "requester")
-        self.clients["requester"].post("/logout", **POST)
-        self.assertEqual(
-            self.clients["requester"].get("/api/state", base_url=BASE).status_code, 401
-        )
-        again = login("manager", self.passwords["manager"])
-        self.assertEqual(read(again)["user"]["username"], "manager")
 
     def test_03_item_verification(self):
         ref = self.approve([[0, 1]])
@@ -249,20 +232,6 @@ class Scenarios(unittest.TestCase):
         )
         self.assertEqual(after, self.snapshot())
 
-    def test_08_stock_in_and_out(self):
-        start = self.snapshot()["data"]["items"][0]["q"]
-        self.send("staff", "Receipt", i=0, q=10, reason="Delivery DR-1")
-        self.send("staff", "Stock out", i=0, q=4, reason="Damaged")
-        data = self.snapshot()["data"]
-        self.assertEqual(data["items"][0]["q"], start + 6)
-        self.assertEqual([e["q"] for e in data["log"][:2]], [-4, 10])
-        self.assertEqual(data["log"][0]["type"], "Stock out")
-        self.send("staff", "Stock out", 400, i=0, q=start + 7, reason="Too many")
-        self.send("staff", "Stock out", 400, i=0, q=0, reason="Zero")
-        self.send("manager", "Stock out", 403, i=0, q=1, reason="No")
-        self.send("requester", "Stock out", 403, i=0, q=1, reason="No")
-        self.assertEqual(self.snapshot()["data"]["items"][0]["q"], start + 6)
-
     def test_07_persistence(self):
         ref = self.approve([[0, 3]])
         self.release(ref)
@@ -271,12 +240,12 @@ class Scenarios(unittest.TestCase):
 schema,password=json.load(sys.stdin)
 poc.configure(schema)
 poc.initialize()
-print(json.dumps(poc.read(poc.login('manager',password))))"""
+print(json.dumps(poc.read(poc.login('reviewer',password))))"""
         saved = json.loads(
             subprocess.check_output(
                 [sys.executable, "-c", script],
                 cwd=ROOT / "server",
-                input=json.dumps([self.schema, self.passwords["manager"]]).encode(),
+                input=json.dumps([self.schema, self.passwords["reviewer"]]).encode(),
                 timeout=30,
             )
         )

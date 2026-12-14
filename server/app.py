@@ -43,6 +43,9 @@ def index():
     return html.replace("<script>", "<script>window.postgresMode=true;\n", 1)
 
 
+STOCK_ROLES = ("Supply staff", "Supervisor")
+
+
 def require(condition, message="Invalid command or demo role"):
     if not condition:
         raise ValueError(message)
@@ -102,7 +105,7 @@ def apply(data, c):
         )
         log(kind, ref)
     elif kind in ("Receipt", "Stock out", "Adjustment", "Change minimum"):
-        require(role == "Supply staff")
+        require(role in STOCK_ROLES)
         i, q = c["i"], c["q"]
         item = validate(i, q)
         if kind == "Change minimum":
@@ -124,7 +127,7 @@ def apply(data, c):
         require(row is not None)
         if kind == "Released":
             require(
-                role == "Supply staff"
+                role in STOCK_ROLES
                 and row["s"] == "Approved"
                 and c["confirmed"] is True
             )

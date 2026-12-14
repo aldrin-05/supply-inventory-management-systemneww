@@ -10839,7 +10839,8 @@ function scanItem(expected) {
                 ".";
             else {
               close();
-              if (expected == null) {
+              if (expected == null && canStock()) stock(index, "scan");
+              else if (expected == null) {
                 pick.value = "All";
                 query.value = code(index);
                 list();
@@ -10891,7 +10892,6 @@ const names = [
     "Stock movements",
     "Reports",
     "Audit trail",
-    "POC checks",
   ],
   paths = [
     "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -11008,18 +11008,18 @@ function seed() {
   return { items, req, log };
 }
 /* ---------- Accounts, access rules and business rules ---------- */
-const ROLES = ["Supply staff", "Requester", "Supervisor", "Management"],
+const ROLES = ["Supply staff", "Requester", "Supervisor"],
   accounts = [
     { username: "requester", role: "Requester", department: "Registrar" },
     { username: "requester2", role: "Requester", department: "Registrar" },
     { username: "supervisor", role: "Supervisor" },
     { username: "supply-staff", role: "Supply staff" },
-    { username: "management", role: "Management" },
   ],
   sessionKey = "supplydesk-user",
   historyTypes = ["Submitted", "Approved", "Rejected", "Released", "Issue"];
 let me = null,
   flash = null;
+const canStock = () => me && (me.role === "Supply staff" || me.role === "Supervisor");
 function check(v, msg) {
   if (!v) throw Error(msg);
 }
@@ -11033,15 +11033,15 @@ function visibleLog(d, u) {
   return d.log.filter((l) => ids.has(l.ref) && historyTypes.includes(l.type));
 }
 const label = (t) => (t === "Receipt" ? "Stock in" : t);
-// Rules shared by the forms and the POC checks. Every function validates first,
+// Rules shared by the forms. Every function validates first,
 // then changes the data, so a refused action never leaves a partial change.
 const E = {
   log(d, u, type, ref, i, q) {
     d.log.unshift({ type, ref, i, q, t: now(), r: u.role, actor: u.username });
   },
-  as(u, role) {
+  as(u, ...roles) {
     check(u, "Sign in required");
-    check(u.role === role, "Permission denied for " + u.role + " accounts.");
+    check(roles.includes(u.role), "Permission denied for " + u.role + " accounts.");
   },
   why(text) {
     text = String(text ?? "").trim();
@@ -11077,9 +11077,9 @@ const E = {
     r.s = kind;
     E.log(d, u, kind, id);
   },
-  // Approval never touches stock. Release does, automatically and all-or-nothing.
+  // Approval alone never touches stock. Release does, automatically and all-or-nothing. A supervisor's Approve and release does both in one step.
   release(d, u, id, codes, confirmed) {
-    E.as(u, "Supply staff");
+    E.as(u, "Supply staff", "Supervisor");
     const r = d.req.find((x) => x.id === id);
     check(r && r.s === "Approved", "Only approved requests can be released.");
     check(confirmed === true, "Confirm physical handover first.");
@@ -11104,7 +11104,7 @@ const E = {
     E.log(d, u, "Released", id);
   },
   stockIn(d, u, i, q, ref) {
-    E.as(u, "Supply staff");
+    E.as(u, "Supply staff", "Supervisor");
     const x = E.item(d, i);
     ref = E.why(ref);
     check(Number.isInteger(q) && q > 0 && q <= 99999, "Enter a positive whole quantity.");
@@ -11112,7 +11112,7 @@ const E = {
     E.log(d, u, "Receipt", ref, i, q);
   },
   stockOut(d, u, i, q, ref) {
-    E.as(u, "Supply staff");
+    E.as(u, "Supply staff", "Supervisor");
     const x = E.item(d, i);
     ref = E.why(ref);
     check(Number.isInteger(q) && q > 0 && q <= 99999, "Enter a positive whole quantity.");
@@ -11121,7 +11121,7 @@ const E = {
     E.log(d, u, "Stock out", ref, i, -q);
   },
   adjust(d, u, i, q, ref) {
-    E.as(u, "Supply staff");
+    E.as(u, "Supply staff", "Supervisor");
     const x = E.item(d, i);
     ref = E.why(ref);
     check(Number.isInteger(q) && q !== 0 && Math.abs(q) <= 99999, "Enter a non-zero whole quantity.");
@@ -11130,7 +11130,7 @@ const E = {
     E.log(d, u, "Adjustment", ref, i, q);
   },
   setMin(d, u, i, q, ref) {
-    E.as(u, "Supply staff");
+    E.as(u, "Supply staff", "Supervisor");
     const x = E.item(d, i);
     ref = E.why(ref);
     check(Number.isInteger(q) && q >= 0 && q <= 99999, "Enter a whole number, 0 or more.");
@@ -11245,7 +11245,7 @@ function go(p, filter = "All") {
   menu.innerHTML =
     "<small> &nbsp; WORKSPACE</small>" +
     names
-      .slice(0, R === 1 ? 3 : 7)
+      .slice(0, R === 1 ? 3 : 6)
       .map((n, i) => btn(icon(i) + n, "go(" + i + ")", i === p ? "active" : ""))
       .join("");
   crumb.innerHTML = "Workspace &nbsp; / &nbsp; <b>" + names[p] + "</b>";
@@ -11260,23 +11260,22 @@ function go(p, filter = "All") {
       R === 1
         ? "Only requests submitted from your account are shown."
         : "Track department requests from submission to release.",
-      "Look up supplies by name or scan a code into the search field.",
+      canStock()
+        ? "Look up supplies by name. Scan a QR label to stock that item in or out."
+        : "Look up supplies by name or scan a code into the search field.",
       "Every stock in, stock out and release. Approved requests deduct stock automatically when released.",
       "What to reorder and when, based on supplies actually released (SES α = 0.3).",
       "Recorded actions. Sample history includes stock postings.",
-      "The seven proof-of-concept scenarios, run on a throw-away copy of the records. Nothing here changes real stock.",
     ][p] +
     "</p></div>" +
-    (!R && [0, 2, 3].includes(p)
+    (canStock() && [0, 2, 3].includes(p)
       ? btn("＋ Stock in", "stock(0,'in')", "primary") +
         btn("－ Stock out", "stock(0,'out')", "primary")
       : R === 1 && p < 2
         ? btn("＋ New request", "newReq()", "primary")
         : p === 4
           ? btn("Export CSV", "downloadReport()", "primary")
-          : p === 6
-            ? btn("Run all checks", "runPoc()", "primary")
-            : "") +
+          : "") +
     "</div>";
   if (flash && now() - flash.t < 8000 && flash.page === p)
     screenArea.innerHTML +=
@@ -11284,7 +11283,6 @@ function go(p, filter = "All") {
       esc(flash.text) +
       "</article></address>";
   if (!p) return overview();
-  if (p === 6) return pocPage();
   screenArea.innerHTML +=
     '<div id=filters><input type=search id=query placeholder="Search ' +
     names[p].toLowerCase() +
@@ -11547,7 +11545,7 @@ function list() {
                   !x.q ? "Out of stock" : low(x) ? "Low stock" : "In stock",
                   !x.q ? "red" : low(x) ? "orange" : "green",
                 ),
-                !R
+                canStock()
                   ? btn("Stock in", "stock(" + i + ",'in')") +
                     btn("Stock out", "stock(" + i + ",'out')") +
                     btn("Manage", "stock(" + i + ",'manage')")
@@ -11606,16 +11604,20 @@ function openForm(title, body, buttonLabel, action) {
         db = JSON.parse(version);
         const out = action();
         if (!out) return;
-        const { flash: text, ...command } = out;
+        const { flash: text, commands, ...command } = out;
         if (postgres) {
           f.inert = true;
           modal.oncancel = (event) => event.preventDefault();
           try {
-            await syncDatabase({
-              ...command,
-              revision,
-              username: snapshot.user.username,
-            });
+            let rev = revision;
+            for (const c of commands || [command]) {
+              await syncDatabase({
+                ...c,
+                revision: rev,
+                username: snapshot.user.username,
+              });
+              rev = snapshot.revision;
+            }
           } finally {
             f.inert = false;
             modal.oncancel = null;
@@ -11667,22 +11669,46 @@ function stockPreview() {
       ? "Alert threshold " + x.min + " → " + q
       : "Balance " + x.q + " → " + n + " " + x.u + (n < 0 ? " (not allowed)" : "");
 }
+function syncCode() {
+  const v = itemCode.value.trim().toUpperCase(),
+    k = db.items.findIndex((_, i) => code(i) === v);
+  if (k >= 0) {
+    item.value = k;
+    stockPreview();
+  }
+}
+// mode "scan" opens the same window with the scanned item fixed (locked).
 function stock(i = 0, mode = "manage") {
-  const ops = { in: ["Receipt"], out: ["Stock out"], manage: ["Adjustment", "Change minimum"] }[mode],
-    title = { in: "Stock in", out: "Stock out", manage: "Manage stock" }[mode],
-    qty = { in: "Quantity received", out: "Quantity taken out", manage: "Quantity" }[mode],
+  const locked = mode === "scan",
+    ops = {
+      in: ["Receipt"],
+      out: ["Stock out"],
+      manage: ["Adjustment", "Change minimum"],
+      scan: [["Receipt", "Stock in"], "Stock out"],
+    }[mode],
+    title = { in: "Stock in", out: "Stock out", manage: "Manage stock", scan: "Scanned item" }[mode],
+    qty = { in: "Quantity received", out: "Quantity taken out", manage: "Quantity", scan: "Quantity" }[mode],
     why = {
       in: "Delivery or reference (e.g. delivery receipt no.)",
       out: "Reason (e.g. damaged, expired, internal use)",
       manage: "Reason or reference",
+      scan: "Reference or reason (e.g. delivery receipt no., damaged)",
     }[mode];
   openForm(
     title,
-    "<label>Supply<select id=item onchange=stockPreview()>" +
-      catalog() +
-      "</select></label>" +
+    (locked
+      ? "<label>Supply (from scan)<input disabled value=\"" +
+        esc(code(i) + " · " + db.items[i].n + " (" + db.items[i].u + ")") +
+        '"></label><input id=item type=hidden value="' +
+        i +
+        '">'
+      : "<label>Supply<select id=item onchange=\"itemCode.value=code(+item.value);stockPreview()\">" +
+        catalog() +
+        "</select></label><label>Item code<input id=itemCode placeholder=\"SUP-001\" maxlength=20 autocomplete=off oninput=syncCode()></label>") +
       (ops.length > 1
-        ? "<label>Action<select id=operation onchange=stockPreview()>" +
+        ? "<label>" +
+          (locked ? "Stock in or stock out" : "Action") +
+          "<select id=operation onchange=stockPreview()>" +
           opts(ops) +
           "</select></label>"
         : '<input id=operation type=hidden value="' + ops[0] + '">') +
@@ -11694,17 +11720,21 @@ function stock(i = 0, mode = "manage") {
       (mode === "manage"
         ? "<p>Use a signed change for adjustments. For a minimum, enter the new alert threshold.</p>"
         : mode === "out"
-          ? "<p>Stock out is for items leaving the office without a request (damage, expiry, internal use). Approved requests are released from the Requests page and deduct stock automatically.</p>"
+          ? "<p>Stock out is for items leaving the office without a request (damage, expiry, internal use). Approved requests are released from the Requests page, where the supervisor can approve and release in one step.</p>"
           : "") +
       reason.replace("Reason or reference", why),
-    "Save " + title.toLowerCase(),
+    "Save " + (locked ? "stock change" : title.toLowerCase()),
     () => {
       let j = +item.value,
         x = db.items[j],
         q = +amount.value,
         ref = reasonField.value,
         op = operation.value,
-        text = title + ": " + x.n + " balance " + x.q + " → ";
+        text = (op === "Receipt" ? "Stock in" : op) + ": " + x.n + " balance " + x.q + " → ";
+      if (!locked) {
+        const typed = itemCode.value.trim().toUpperCase();
+        check(!typed || typed === code(j), "Item code " + typed + " does not match " + code(j) + " · " + x.n + ".");
+      }
       if (op === "Receipt") E.stockIn(db, me, j, q, ref);
       else if (op === "Stock out") E.stockOut(db, me, j, q, ref);
       else if (op === "Adjustment") E.adjust(db, me, j, q, ref);
@@ -11722,6 +11752,7 @@ function stock(i = 0, mode = "manage") {
     },
   );
   item.value = i;
+  if (!locked) itemCode.value = code(i);
   stockPreview();
 }
 function line() {
@@ -11754,7 +11785,24 @@ function newReq() {
 function detail(j) {
   let x = db.req[j],
     review = R === 2 && x.s === "Pending",
-    issue = !R && x.s === "Approved";
+    issue = canStock() && x.s === "Approved",
+    open = x.s === "Pending" || x.s === "Approved";
+  const handover = () =>
+    "<p>Scan or type each item’s code to confirm it is the right item. Stock is deducted automatically when you confirm the release.</p>" +
+    x.a
+      .map(
+        ([i]) =>
+          "<label>" +
+          db.items[i].n +
+          '<input placeholder="Scan or type ' +
+          code(i) +
+          '" id="scan' +
+          i +
+          '"></label>' +
+          btn("Scan QR · " + code(i), "scanItem(" + i + ")", ""),
+      )
+      .join("") +
+    '<label><input style="display:inline;width:auto" type=checkbox> I confirm physical handover of all quantities.</label>';
   openForm(
     x.id + " &nbsp; " + badge(x.s),
     "<b>" +
@@ -11765,7 +11813,7 @@ function detail(j) {
       esc(x.why) +
       "</p><address>" +
       table(
-        "Supply|Requested|On hand|" + (x.s === "Approved" ? "After release" : "Issued"),
+        "Supply|Requested|On hand|" + (open ? "After release" : "Issued"),
         x.a.map(([i, q]) => [
           db.items[i].n +
             "<small>" +
@@ -11775,7 +11823,7 @@ function detail(j) {
             "</small>",
           q,
           db.items[i].q,
-          x.s === "Approved"
+          open
             ? db.items[i].q >= q
               ? db.items[i].q - q
               : badge("Short by " + (q - db.items[i].q), "red")
@@ -11801,41 +11849,47 @@ function detail(j) {
         )
         .join("") +
       (review
-        ? "<label>Decision<select id=decision>" +
-          opts(["Approved", "Rejected"]) +
-          "</select></label>" +
+        ? "<label>Decision<select id=decision onchange=\"releaseBlock.hidden=this.value==='Rejected'\">" +
+          opts([["Approved", "Approve and release"], ["Rejected", "Reject"]]) +
+          "</select></label><div id=releaseBlock>" +
+          handover() +
+          "</div>" +
           reason
         : issue
-          ? "<p>Scan or type each item’s code to confirm it is the right item. Stock is deducted automatically when you confirm the release.</p>" +
-            x.a
-              .map(
-                ([i]) =>
-                  "<label>" +
-                  db.items[i].n +
-                  '<input required placeholder="Scan or type ' +
-                  code(i) +
-                  '" id="scan' +
-                  i +
-                  '"></label>' +
-                  btn("Scan QR · " + code(i), "scanItem(" + i + ")", ""),
-              )
-              .join("") +
-            '<label><input style="display:inline;width:auto" type=checkbox required> I confirm physical handover of all quantities.</label>'
+          ? handover()
           : ""),
-    review ? "Record decision" : issue ? "Confirm release" : "",
+    review ? "Confirm decision" : issue ? "Confirm release" : "",
     () => {
       let y = db.req[j];
       if (review) {
-        E.decide(db, me, y.id, decision.value, reasonField.value);
+        const why = reasonField.value.trim();
+        if (decision.value === "Rejected") {
+          E.decide(db, me, y.id, "Rejected", why);
+          return {
+            kind: "Rejected",
+            id: y.id,
+            reason: why,
+            flash: y.id + " rejected. Stock is not changed.",
+          };
+        }
+        const codes = y.a.map(([i]) =>
+            document.getElementById("scan" + i).value.trim().toUpperCase(),
+          ),
+          box = f.querySelector("input[type=checkbox]"),
+          moves = y.a.map(
+            ([i, q]) =>
+              db.items[i].n + " " + db.items[i].q + " → " + (db.items[i].q - q),
+          );
+        // Both steps run on the local copy first, so nothing is sent if either fails.
+        E.decide(db, me, y.id, "Approved", why);
+        E.release(db, me, y.id, codes, !!box?.checked);
         return {
-          kind: decision.value,
-          id: y.id,
-          reason: reasonField.value.trim(),
+          commands: [
+            { kind: "Approved", id: y.id, reason: why },
+            { kind: "Released", id: y.id, confirmed: true, codes },
+          ],
           flash:
-            y.id +
-            " " +
-            decision.value.toLowerCase() +
-            ". Stock is not changed until release.",
+            y.id + " approved and released. Stock deducted: " + moves.join("; ") + ".",
         };
       }
       if (!issue) return;
@@ -11858,213 +11912,6 @@ function detail(j) {
       };
     },
   );
-}
-
-/* ---------- POC checks (PDF section 15.4, POC-01 to POC-07) ---------- */
-function sandbox() {
-  const user = (username, role, department) => ({ username, role, department });
-  return {
-    d: JSON.parse(JSON.stringify(db)),
-    A: user("poc-requester-a", "Requester", "Registrar"),
-    B: user("poc-requester-b", "Requester", "Registrar"),
-    SUP: user("poc-supervisor", "Supervisor"),
-    ST: user("poc-staff", "Supply staff"),
-    MG: user("poc-management", "Management"),
-  };
-}
-function fails(fn, pattern, msg) {
-  try {
-    fn();
-  } catch (e) {
-    return check(pattern.test(e.message), msg + " (got: " + e.message + ")");
-  }
-  throw Error(msg + " (nothing was refused)");
-}
-const clone = (v) => JSON.parse(JSON.stringify(v)),
-  approved = (s, lines) => {
-    const id = E.submit(s.d, s.A, lines, "POC supplies");
-    E.decide(s.d, s.SUP, id, "Approved", "Reviewed");
-    return id;
-  },
-  setBalance = (s, i, n) => {
-    const diff = n - s.d.items[i].q;
-    if (diff) E.adjust(s.d, s.ST, i, diff, "Set test balance to " + n);
-  },
-  issues = (d, id) => d.log.filter((l) => l.ref === id && l.type === "Issue");
-const POC = [
-  [
-    "POC-01",
-    "Request and approval",
-    "A requester submits a request for 3 reams of SUP-001. A supervisor approves it. Reopen the request.",
-    "The same request ID shows Approved. Stock is unchanged and no issue is recorded.",
-    (s) => {
-      const items = JSON.stringify(s.d.items),
-        id = approved(s, [[0, 3]]),
-        reopened = clone(s.d);
-      check(
-        reopened.req.find((x) => x.id === id)?.s === "Approved",
-        "Request is not Approved after reopening",
-      );
-      check(JSON.stringify(reopened.items) === items, "Approval changed stock");
-      check(!issues(reopened, id).length, "An issue was recorded at approval");
-      return id + " is Approved. Balances unchanged. No issue entry.";
-    },
-  ],
-  [
-    "POC-02",
-    "Roles and department access",
-    "Act while signed out. Approve as a requester. Change stock as Management. Read another account’s requests as a requester.",
-    "Signed-out and forbidden actions are refused. A requester sees only requests from their own account, even inside the same department.",
-    (s) => {
-      fails(() => E.submit(s.d, null, [[0, 1]], "x"), /Sign in/, "Signed-out access must be refused");
-      const mine = E.submit(s.d, s.A, [[0, 1]], "Mine"),
-        theirs = E.submit(s.d, s.B, [[1, 1]], "Theirs");
-      fails(() => E.decide(s.d, s.A, mine, "Approved", "self"), /Permission/, "A requester must not approve");
-      fails(() => E.stockIn(s.d, s.MG, 0, 1, "x"), /Permission/, "Management must not change stock");
-      fails(() => E.release(s.d, s.A, mine, ["SUP-001"], true), /Permission/, "A requester must not release");
-      const a = visible(s.d, s.A).map((x) => x.id),
-        b = visible(s.d, s.B).map((x) => x.id);
-      check(a.length === 1 && a[0] === mine, "Requester A can see other accounts’ requests");
-      check(b.length === 1 && b[0] === theirs, "Requester B can see other accounts’ requests");
-      check(visibleLog(s.d, s.A).every((l) => l.ref === mine), "Requester A can see other accounts’ history");
-      check(visible(s.d, s.SUP).length === s.d.req.length, "A supervisor must see every request");
-      return "Forbidden actions refused. Each requester sees only their own request.";
-    },
-  ],
-  [
-    "POC-03",
-    "QR item verification",
-    "A release needs SUP-001. Scan SUP-002, then SUP-001. Try without confirming handover. Type the code by hand.",
-    "The wrong label is rejected. The right code is accepted, typed or scanned. Stock stays unchanged until handover is confirmed.",
-    (s) => {
-      const id = approved(s, [[0, 1]]),
-        before = JSON.stringify(s.d);
-      fails(() => E.release(s.d, s.ST, id, ["SUP-002"], true), /mismatch/, "A wrong item code must be rejected");
-      fails(() => E.release(s.d, s.ST, id, ["SUP-001"], false), /handover/, "Release needs confirmed handover");
-      check(JSON.stringify(s.d) === before, "A refused release changed records");
-      E.release(s.d, s.ST, id, [" sup-001 "], true);
-      check(s.d.req.find((x) => x.id === id).s === "Released", "Typed code was not accepted");
-      return "Wrong code and unconfirmed handover refused. Typed SUP-001 accepted.";
-    },
-  ],
-  [
-    "POC-04",
-    "Stock shortage after approval",
-    "Approve a two-item request. Before release, reduce the second item’s stock below the requested quantity. Attempt release.",
-    "The release is blocked. Neither balance changes, no issue is recorded, and the request stays Approved.",
-    (s) => {
-      setBalance(s, 0, Math.max(s.d.items[0].q, 3));
-      const id = approved(s, [[0, 3], [1, 2]]);
-      setBalance(s, 1, 1);
-      const before = JSON.stringify(s.d);
-      fails(() => E.release(s.d, s.ST, id, ["SUP-001", "SUP-002"], true), /Insufficient/, "A shortage must block release");
-      check(JSON.stringify(s.d) === before, "A blocked release changed records");
-      check(s.d.req.find((x) => x.id === id).s === "Approved", "Request left Approved");
-      return "Release blocked: Insufficient stock. No balance or log entry changed.";
-    },
-  ],
-  [
-    "POC-05",
-    "Repeated or simultaneous release",
-    "Open the same approved request in two staff sessions. Confirm release in both, then retry.",
-    "Only one release succeeds. Stock decreases once, with one issue entry per line and one Released event.",
-    (s) => {
-      setBalance(s, 0, Math.max(s.d.items[0].q, 3));
-      setBalance(s, 1, Math.max(s.d.items[1].q, 2));
-      const id = approved(s, [[0, 3], [1, 2]]),
-        start = s.d.items.map((x) => x.q),
-        codes = ["SUP-001", "SUP-002"];
-      E.release(s.d, s.ST, id, codes, true);
-      fails(() => E.release(s.d, s.ST, id, codes, true), /approved/, "A second release must be refused");
-      fails(() => E.release(s.d, s.ST, id, codes, true), /approved/, "A retry must be refused");
-      check(s.d.items[0].q === start[0] - 3 && s.d.items[1].q === start[1] - 2, "Stock was deducted more than once");
-      check(issues(s.d, id).length === 2, "Expected one issue entry per line");
-      check(s.d.log.filter((l) => l.ref === id && l.type === "Released").length === 1, "Expected one Released event");
-      return "Second and retry refused. Stock reduced once. 2 issue entries, 1 Released event. The server also serializes real concurrent sessions (server/poc.py).";
-    },
-  ],
-  [
-    "POC-06",
-    "Competing requests (5 reams, 2 × 4)",
-    "Start with 5 reams. Approve two requests for 4 reams each. Release the first, then attempt the second.",
-    "The first release leaves 1 ream. The second is blocked, stays Approved, and creates no issue entry.",
-    (s) => {
-      setBalance(s, 0, 5);
-      const first = approved(s, [[0, 4]]),
-        second = approved(s, [[0, 4]]);
-      E.release(s.d, s.ST, first, ["SUP-001"], true);
-      check(s.d.items[0].q === 1, "Expected 1 ream left, found " + s.d.items[0].q);
-      const before = JSON.stringify(s.d);
-      fails(() => E.release(s.d, s.ST, second, ["SUP-001"], true), /Insufficient/, "The second release must be blocked");
-      check(JSON.stringify(s.d) === before, "Blocked release changed records");
-      check(
-        s.d.req.find((x) => x.id === second).s === "Approved" && !issues(s.d, second).length,
-        "Second request changed",
-      );
-      return "First released (1 ream left). Second blocked and still Approved.";
-    },
-  ],
-  [
-    "POC-07",
-    "Persistence and audit history",
-    "Complete a release, restart, then sign in as Management.",
-    "The request still shows Released. Balance and issue quantity agree. Audit entries show request, username and time.",
-    (s) => {
-      setBalance(s, 0, Math.max(s.d.items[0].q, 3));
-      const start = s.d.items[0].q,
-        id = approved(s, [[0, 3]]);
-      E.release(s.d, s.ST, id, ["SUP-001"], true);
-      const saved = clone(s.d),
-        trail = saved.log.filter((l) => l.ref === id).reverse();
-      check(saved.req.find((x) => x.id === id).s === "Released", "Request not Released after restart");
-      check(saved.items[0].q === start - 3, "Balance and issue quantity disagree");
-      check(
-        trail.map((l) => l.type + ":" + l.actor).join() ===
-          "Submitted:poc-requester-a,Approved:poc-supervisor,Issue:poc-staff,Released:poc-staff",
-        "Audit trail is incomplete",
-      );
-      check(trail.every((l) => l.t > 0 && l.ref === id), "Audit entry missing time or request");
-      check(trail[2].q === -3, "Issue quantity not recorded");
-      return "Trail: " + trail.map((l) => l.type).join(" → ") + ". Balance " + start + " → " + saved.items[0].q + ".";
-    },
-  ],
-];
-function pocRun() {
-  return POC.map(([id, name, , , test]) => {
-    try {
-      return { id, name, ok: true, detail: test(sandbox()) };
-    } catch (e) {
-      return { id, name, ok: false, detail: e.message };
-    }
-  });
-}
-let pocResult = {};
-function runPoc() {
-  pocResult = Object.fromEntries(pocRun().map((r) => [r.id, r]));
-  go(6);
-}
-function pocPage() {
-  screenArea.innerHTML +=
-    "<address>" +
-    table(
-      "ID|Scenario|Test|Pass criteria|Result",
-      POC.map(([id, name, scenario, pass]) => {
-        const r = pocResult[id];
-        return [
-          "<b>" + id + "</b>",
-          name,
-          '<div style="white-space:normal;min-width:220px">' + esc(scenario) + "</div>",
-          '<div style="white-space:normal;min-width:220px">' + esc(pass) + "</div>",
-          r
-            ? badge(r.ok ? "Pass" : "Fail", r.ok ? "green" : "red") +
-              '<small style="white-space:normal;max-width:300px">' +
-              esc(r.detail) +
-              "</small>"
-            : badge("Not run", "orange"),
-        ];
-      }),
-    ) +
-    "</address><p>These run the same rules the forms use, on a temporary copy of the current records. The PostgreSQL build is also checked with <code>python server/poc.py</code>, which exercises real sign-in, concurrent sessions and restart persistence.</p>";
 }
 
 /* ---------- Start ---------- */

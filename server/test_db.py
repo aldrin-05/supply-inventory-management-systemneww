@@ -68,7 +68,7 @@ def test_transactions():
                     ).status_code
                     == 303
                 )
-            assert post(0, "Management", "Receipt").status_code == 403
+            assert post(0, "Requester", "Receipt").status_code == 403
             assert post(0, "Requester", "Approved").status_code == 403
             staff = "Supply staff"
             ref = post(

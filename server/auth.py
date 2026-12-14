@@ -7,7 +7,6 @@ import psycopg
 
 permissions = {
     "Requester": ("Submitted",),
-    "Supervisor": ("Approved", "Rejected"),
     "Supply staff": (
         "Receipt",
         "Stock out",
@@ -15,8 +14,9 @@ permissions = {
         "Change minimum",
         "Released",
     ),
-    "Management": (),
 }
+# A supervisor can do everything supply staff can, plus approve or reject.
+permissions["Supervisor"] = ("Approved", "Rejected") + permissions["Supply staff"]
 departments = (
     "Registrar",
     "College of Engineering",
@@ -34,6 +34,8 @@ def initialize_auth(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS desk_sessions (
         digest text PRIMARY KEY, username text NOT NULL REFERENCES desk_users ON DELETE CASCADE,
         expires timestamptz NOT NULL DEFAULT now()+interval '8 hours')""")
+    # The Management role no longer exists. Sessions are removed by ON DELETE CASCADE.
+    conn.execute("DELETE FROM desk_users WHERE role='Management'")
 
 
 def provision(conn, name, password, role, department=None):

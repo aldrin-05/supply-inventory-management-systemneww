@@ -36,8 +36,10 @@ with sync_playwright() as p:
     sheet.get_by_role("button", name="Close").click()
     sheet.wait_for(state="detached")
     tab.get_by_text("Scan QR", exact=True).click()
-    tab.wait_for_function("query.value==='SUP-001'")
+    tab.wait_for_function("modal.open && document.querySelector('#item').value==='0'")
+    assert tab.locator("#f select#item").count() == 0  # scanned item is locked
     assert tab.evaluate("camera.getTracks()[0].readyState") == "ended"
+    tab.evaluate("modal.close()")
     tab.evaluate("go(1);detail(1)")
     tab.get_by_text("Scan QR · SUP-002").click()
     tab.get_by_text("Wrong item", exact=False).wait_for()

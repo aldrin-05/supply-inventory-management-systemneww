@@ -84,7 +84,8 @@ function scanItem(expected) {
                 ".";
             else {
               close();
-              if (expected == null) {
+              if (expected == null && canStock()) stock(index, "scan");
+              else if (expected == null) {
                 pick.value = "All";
                 query.value = code(index);
                 list();

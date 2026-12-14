@@ -1,7 +1,7 @@
 #  Supply Inventory Management Supply 
 allenvasquez123 yung lahat ng password
 
-A university supply office prototype based on Group 8’s supply request and inventory design. Departments request supplies, a supervisor reviews each request, and supply staff record the physical handover.
+A university supply office prototype based on Group 8’s supply request and inventory design. Departments request supplies, a supervisor approves and releases each request, and supply staff record stock movements.
 
 [Open the public GitHub Pages demo](https://aldrin-05.github.io/supplydesk-demo/). Roles are simulated and records stay in your browser. Use sample data only. For sign-in and enforced permissions, use the local PostgreSQL app below.
 
@@ -22,7 +22,7 @@ Close the launcher or press Ctrl+C to stop the web app. To stop the database too
 
 ### Sign-in and access
 
-The existing local demo has four accounts. Open [SupplyDesk](http://127.0.0.1:8080) and use the username for your role.
+The local demo has four accounts. Open [SupplyDesk](http://127.0.0.1:8080) and use the username for your role.
 
 passwords: allenvasquez123
 
@@ -31,7 +31,6 @@ passwords: allenvasquez123
 | `requester` | Requester for the Registrar |
 | `supervisor` | Supervisor |
 | `supply-staff` | Supply staff |
-| `management` | Management (read-only) |
 
 These four accounts share one password for local demonstrations. The Windows owner can find it in the restricted file `../supplydesk-data/README.md`, outside this repository. Later resets do not update that file. Anyone with the password can use every role. Use sample data only and assign unique passwords before sharing access.
 
@@ -40,9 +39,8 @@ Fresh installations have no accounts. To create one, double-click **Manage Accou
 | Role | Records visible | Permitted changes |
 | --- | --- | --- |
 | Requester | Inventory and only the requests submitted from their own account (not other accounts, even in the same department) | Submit for the assigned department |
-| Supervisor | All departments, stock, reports and audit | Approve or reject pending requests |
+| Supervisor | All departments, stock, reports and audit | Everything supply staff can do, plus approve and release or reject pending requests (only the supervisor can approve) |
 | Supply staff | All departments, stock, reports and audit | Stock in, stock out, adjust, change thresholds and release approved requests (release deducts stock automatically) |
-| Management | All departments, stock, reports and audit | None |
 
 PostgreSQL stores password hashes and session digests in separate tables. Sessions expire after eight hours. Five failed sign-ins lock an account for five minutes. Sign out when finished and close other tabs on shared computers. New transactions include the signed-in username. Older records retain their original attribution.
 
@@ -50,21 +48,19 @@ Keep this app on loopback. Account administration relies on Windows file permiss
 
 ### Changing accounts
 
-An account cannot be switched while signed in. Sign out first, then sign in with the other account. The server ignores a second sign-in that arrives while a session is active. The standalone demo shows a sign-in screen with simulated accounts (`requester`, `requester2`, `supervisor`, `supply-staff`, `management`) and has no role dropdown.
+An account cannot be switched while signed in. Sign out first, then sign in with the other account. The server ignores a second sign-in that arrives while a session is active. The standalone demo shows a sign-in screen with simulated accounts (`requester`, `requester2`, `supervisor`, `supply-staff`) and has no role dropdown.
 
 ### Stock in, stock out and release
 
 - **Stock in** records received supplies (delivery reference required).
 - **Stock out** removes supplies that leave the office without a request (damage, expiry, internal use). A reason is required and the balance cannot go below zero.
-- **Release** of an approved request deducts every line from the balance automatically, all or nothing. Approval alone never changes stock.
+- **Stock in / Stock out** open a window with a dropdown of all items and an item-code field (type `SUP-001` to jump to the item), then the quantity and a reference.
+- **Scan QR** on Inventory opens the same window with the scanned item fixed. Choose stock in or stock out and enter the quantity.
+- **Approve and release** (supervisor, in Requests) approves a pending request and releases it in one step. Enter or scan each item's code and confirm handover. Every line is deducted from the balance automatically, all or nothing. Nothing is saved if a code or the stock check fails.
 
 ### Reports
 
 The Reports page explains each column in plain words: forecast for next week, weeks of stock left, suggested order, what to do, and how SES MAE and Naive MAE compare (lower is better; if SES MAE is lower the forecast beats the "same as last week" guess). Only released requests count as demand.
-
-### Proof of concept (POC-01 to POC-07)
-
-The **POC checks** page runs the seven scenarios from section 15.4 of the design document on a throw-away copy of the records. `python server/poc.py` runs the same scenarios, plus stock in/out and sign-out-before-switching, against PostgreSQL with real sessions and concurrency.
 
 ## Standalone browser demo
 
@@ -81,22 +77,21 @@ python -m http.server 8000 --bind 127.0.0.1 --directory dist
 In PostgreSQL mode, sign out and sign back in with the corresponding account at each step. The role selector is exclusive to the standalone demo.
 
 1. Choose **Requester** under **Demo role**. Select **New request**, request one ream of Bond paper A4, and enter a reason. Note the request ID.
-2. Switch to **Supervisor**, open that ID in **Requests**, and approve it with a reason. The stock balance stays unchanged.
-3. Switch to **Supply staff**, open the approved request, type `SUP-001` or use a scanner that enters text, and confirm handover. Every code and balance must pass before the release is saved.
-4. Check **Stock movements** for the issue and **Audit trail** for the decision and release. In **Inventory**, use **Manage** to post receipts or adjustments and change minimum stock levels.
-5. Switch to **Management** to review alerts and export **Reports** as CSV. Forecasts use simple exponential smoothing over four completed weeks of issues. Weeks without issues count as zero.
+2. Switch to **Supervisor**, open that ID in **Requests**, keep **Approve and release**, type or scan `SUP-001`, confirm handover and enter a reason. The balance drops once.
+3. Check **Stock movements** for the issue and **Audit trail** for the decision and release. In **Inventory**, use **Stock in**, **Stock out**, **Scan QR** or **Manage** to post receipts, removals, adjustments and minimum stock levels. Supply staff can do all of these too.
+4. As supervisor or supply staff, review alerts and export **Reports** as CSV. Forecasts use simple exponential smoothing over four completed weeks of issues. Weeks without issues count as zero.
 
 ## Scan item QR codes
 
 Open Inventory → QR labels to print the catalog or display a label on another device. Each QR contains only the plain item code, such as `SUP-001` for Bond paper A4. Choose Scan QR, allow camera access, and show one label at a time. Use HTTPS or the local server. If the camera is blocked or unavailable, type the code or use a scanner that enters text.
 
-On an approved request, supply staff can scan each line separately. A different or unknown code is rejected. Scanning alone never posts a stock movement. Confirm physical handover and release as usual.
+On a request being approved and released, the supervisor can scan each line separately. A different or unknown code is rejected. Scanning alone never posts a stock movement. Confirm physical handover and release as usual.
 
 Video is decoded on-device with bundled jsQR 1.4.0 (Apache 2.0, see `src/vendor/LICENSE`). The app does not upload or store camera frames. The labels in `src/labels.js` correspond to the fixed sample catalog.
 
-## Run the seven proof-of-concept scenarios
+## Run the seven proof-of-concept scenarios (terminal only)
 
-Start local PostgreSQL with **Start SupplyDesk.cmd**. With Edge installed, run these commands from the repository root in PowerShell. Playwright is only needed for POC-03.
+These checks are no longer in the web app. Start local PostgreSQL with **Start SupplyDesk.cmd**. With Edge installed, run these commands from the repository root in PowerShell. Playwright is only needed for POC-03.
 
 ```powershell
 ..\.venv\Scripts\python -m pip install playwright

@@ -22,7 +22,7 @@ function demo() {
       body: { classList: { add() {}, remove() {} } },
     },
   };
-  for (const id of "brand account gate menu crumb screenArea modal f pick result query reasonField err decision item operation amount preview scan0 scan3".split(
+  for (const id of "brand account gate menu crumb screenArea modal f pick result query reasonField err decision releaseBlock item itemCode operation amount preview scan0 scan3".split(
     " ",
   ))
     ui[id] = { value: "", selectedIndex: 0, textContent: "" };
@@ -46,30 +46,40 @@ test("nobody is signed in until they pick an account, and switching needs sign-o
   u.signIn("supply-staff");
   assert.match(u.account.innerHTML, /supply-staff · Supply staff/);
 });
-test("approval preserves stock and release deducts automatically, once", () => {
+test("approve and release is one step, wrong codes change nothing, and stock drops once", () => {
   const u = demo();
   u.signIn("supervisor");
   u.go(1);
   u.detail(0);
   u.reasonField.value = "Reviewed";
   u.decision.value = "Approved";
+  u.scan0.value = "SUP-002";
   u.submit();
-  assert.equal(u.state().req[0].s, "Approved");
+  assert.match(u.err.textContent, /mismatch/);
+  assert.equal(u.state().req[0].s, "Pending");
+  assert.equal(u.state().items[0].q, 62);
+  u.scan0.value = "SUP-001";
+  u.submit();
+  assert.match(u.screenArea.innerHTML, /approved and released\. Stock deducted: Bond paper A4 62 → 61/);
+  assert.equal(u.state().req[0].s, "Released");
+  assert.equal(u.state().items[0].q, 61);
+  assert.equal(u.state().log.filter((l) => l.type === "Issue" && l.ref === "REQ-1060").length, 1);
+});
+test("rejecting leaves stock alone and supply staff cannot approve", () => {
+  const u = demo();
+  u.signIn("supervisor");
+  u.go(1);
+  u.detail(0);
+  u.reasonField.value = "Duplicate";
+  u.decision.value = "Rejected";
+  u.submit();
+  assert.equal(u.state().req[0].s, "Rejected");
   assert.equal(u.state().items[0].q, 62);
   u.signOut();
   u.signIn("supply-staff");
   u.go(1);
-  u.detail(0);
-  u.scan0.value = "SUP-002";
-  u.submit();
-  assert.match(u.err.textContent, /mismatch/);
-  u.scan0.value = "SUP-001";
-  u.submit();
-  assert.match(u.screenArea.innerHTML, /Stock deducted automatically: Bond paper A4 62 → 61/);
-  u.submit();
-  assert.equal(u.state().req[0].s, "Released");
-  assert.equal(u.state().items[0].q, 61);
-  assert.equal(u.state().log.filter((l) => l.type === "Issue" && l.ref === "REQ-1060").length, 1);
+  u.detail(3);
+  assert.doesNotMatch(u.f.innerHTML, /Decision/);
 });
 test("a shortage on the second line leaves all saved records unchanged", () => {
   const u = demo();
@@ -132,21 +142,44 @@ test("stock in and stock out change the balance and are logged", () => {
 });
 test("the report explains the forecast and the errors", () => {
   const u = demo();
-  u.signIn("management");
+  u.signIn("supervisor");
   u.go(4);
   assert.match(u.result.innerHTML, /SES MAE/);
   assert.match(u.result.innerHTML, /Naive MAE/);
   assert.match(u.result.innerHTML, /What to do/);
   assert.match(u.result.innerHTML, /Lower is better/);
 });
-test("all seven POC scenarios pass", () => {
+test("typing an item code picks the item and a wrong code is refused", () => {
   const u = demo();
-  u.signIn("management");
-  const results = u.pocRun();
-  assert.equal(
-    results.map((r) => r.id).join(),
-    "POC-01,POC-02,POC-03,POC-04,POC-05,POC-06,POC-07",
-  );
-  for (const r of results) assert.ok(r.ok, r.id + ": " + r.detail);
-  assert.equal(u.state().items[0].q, 62); // sandbox never touches real records
+  u.signIn("supervisor");
+  u.stock(0, "in");
+  u.itemCode.value = "SUP-002";
+  u.syncCode();
+  assert.equal(u.item.value, 1);
+  u.operation.value = "Receipt";
+  u.amount.value = "4";
+  u.reasonField.value = "Delivery DR-2";
+  u.submit();
+  assert.equal(u.state().items[1].q, 12);
+  u.stock(0, "in");
+  u.item.value = "0";
+  u.itemCode.value = "SUP-005";
+  u.operation.value = "Receipt";
+  u.amount.value = "1";
+  u.reasonField.value = "x";
+  u.submit();
+  assert.match(u.err.textContent, /does not match/);
+});
+test("a scanned item opens a locked stock window for stock in or out", () => {
+  const u = demo();
+  u.signIn("supply-staff");
+  u.stock(2, "scan");
+  assert.doesNotMatch(u.f.innerHTML, /<select id="?item/);
+  assert.match(u.f.innerHTML, /SUP-003/);
+  assert.match(u.f.innerHTML, /Stock in<\/option>/);
+  u.operation.value = "Stock out";
+  u.amount.value = "10";
+  u.reasonField.value = "Damaged";
+  u.submit();
+  assert.equal(u.state().items[2].q, 120);
 });

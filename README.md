@@ -1,6 +1,3 @@
-#  Supply Inventory Management Supply 
-allenvasquez123 yung lahat ng password
-
 A university supply office prototype based on Group 8’s supply request and inventory design. Departments request supplies, a supervisor approves and releases each request, and supply staff record stock movements.
 
 [Open the public GitHub Pages demo](https://aldrin-05.github.io/supplydesk-demo/). Roles are simulated and records stay in your browser. Use sample data only. For sign-in and enforced permissions, use the local PostgreSQL app below.
@@ -24,13 +21,14 @@ Close the launcher or press Ctrl+C to stop the web app. To stop the database too
 
 The local demo has four accounts. Open [SupplyDesk](http://127.0.0.1:8080) and use the username for your role.
 
-passwords: allenvasquez123
 
-| Username | Role |
+
+| Username | Password |
 | --- | --- |
-| `requester` | Requester for the Registrar |
-| `supervisor` | Supervisor |
-| `supply-staff` | Supply staff |
+| `requester` | 4requesting123 |
+| `requester2` | requester456 |
+| `supervisor` | kiromatigasulo |
+| `supply-staff` | supplystaff123 |
 
 These four accounts share one password for local demonstrations. The Windows owner can find it in the restricted file `../supplydesk-data/README.md`, outside this repository. Later resets do not update that file. Anyone with the password can use every role. Use sample data only and assign unique passwords before sharing access.
 
